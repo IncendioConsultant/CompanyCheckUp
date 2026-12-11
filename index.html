@@ -312,8 +312,10 @@ h2{font-size:clamp(1.35rem,4vw,1.65rem); font-weight:700; letter-spacing:-.02em;
 }
 .alert[hidden]{display:none}
 
-.dinamis-wrap{display:flex; align-items:center; gap:.6rem}
-.dinamis-wrap select{flex:1}
+.kode-input{text-transform:uppercase; letter-spacing:.06em}
+.kode-input::placeholder{text-transform:none; letter-spacing:0}
+.kode-info{margin:.45rem 0 0; font-size:.88rem; color:var(--ink-soft)}
+.kode-info strong{color:var(--ink)}
 .retry-link{
   flex-shrink:0; font-size:.82rem; font-weight:700; color:var(--brand-dark);
   text-decoration:underline; text-underline-offset:2px;
@@ -412,26 +414,15 @@ const PEMBUKA = `Survei ini bertujuan untuk memahami <strong>pengalaman kerja, s
 
 const TENTANG_INCENDIO = `Incendio Consultant adalah konsultan Human Resources (HR) yang berfokus pada people management and system.`;
 
-/* Daftar nama perusahaan untuk dropdown Identitas — diambil dari sheet "Company List"
-   lewat Apps Script (doGet ?action=getCompanies), supaya begitu kamu nambah baris baru
-   di sheet, otomatis muncul di dropdown tanpa perlu ubah kode HTML. */
-let DAFTAR_PERUSAHAAN = [];
-let statusPerusahaan = 'loading'; // 'loading' | 'ready' | 'error'
-
-async function muatDaftarPerusahaan(){
-  if (!CFG.appsScriptUrl){ statusPerusahaan = 'error'; if (S.layar === 'diri') render(); return; }
-  statusPerusahaan = 'loading'; if (S.layar === 'diri') render();
-  try {
-    const res = await fetch(`${CFG.appsScriptUrl}?action=getCompanies`);
-    if (!res.ok) throw new Error('Gagal memuat daftar perusahaan.');
-    const data = await res.json();
-    DAFTAR_PERUSAHAAN = Array.isArray(data.perusahaan) ? data.perusahaan : [];
-    statusPerusahaan = 'ready';
-  } catch (err){
-    console.error(err);
-    statusPerusahaan = 'error';
-  }
-  if (S.layar === 'diri') render();
+/* Kode Perusahaan: diperiksa ke Apps Script (doGet ?action=cekKode&kode=...),
+   yang mencocokkannya dengan sheet "Company Codes". Daftar kode tidak pernah
+   dikirim ke browser, jadi peserta hanya bisa lanjut kalau tahu kodenya.
+   Kalau cocok, Apps Script mengembalikan nama perusahaannya. */
+let statusKode = 'idle'; // 'idle' | 'memeriksa'
+async function cekKode(kode){
+  const res = await fetch(`${CFG.appsScriptUrl}?action=cekKode&kode=${encodeURIComponent(kode)}`);
+  if (!res.ok) throw new Error('Gagal memeriksa kode.');
+  return res.json();   // { valid: true/false, perusahaan: 'Nama' }
 }
 
 /* Checklist dokumen (khusus Business Owner/Leader) — diambil dari sheet "Checklist Items"
@@ -695,7 +686,8 @@ const IDENTITAS = [
       pesan:'Nomor WhatsApp harus diawali 08 dan terdiri dari 10 sampai 14 angka.' }
   ]},
   { blok:'Identitas Perusahaan', isi:[
-    { k:'company', l:'Nama Perusahaan',   t:'select', wajib:true, lebar:'penuh', dinamis:true },
+    { k:'kode',    l:'Kode Perusahaan',   t:'text',   wajib:true, lebar:'penuh', kode:true,
+      ph:'Masukkan kode yang Anda terima dari Incendio' },
     { k:'jabatan', l:'Jabatan',           t:'text',   wajib:true, ph:'Contoh: Staf Administrasi' },
     { k:'divisi',  l:'Divisi/Departemen', t:'text',   wajib:true, ph:'Contoh: Human Capital' },
     { k:'lama',    l:'Lama Bekerja',      t:'select', wajib:true, lebar:'penuh',
@@ -729,7 +721,7 @@ susunHalaman();
    3. STATE
    ============================================================ */
 const S = { layar:'mulai', hal:0, oidx:0, jawab:{}, teks:{}, diri:{}, setuju:false, demoVal:null,
-            role:'staff', checklist:{}, cekToken:false };
+            role:'staff', checklist:{}, cekToken:false, kodeValid:null };
 const el = s => document.querySelector(s);
 const stage = el('#stage'), topbar = el('#topbar'), bar = el('#bar'),
       count = el('#count'), stepsBox = el('#steps');
@@ -813,17 +805,11 @@ const layar = {
     const kolom = f => {
       const isi = S.diri[f.k] || '';
       let kendali;
-      if (f.dinamis){
-        if (statusPerusahaan === 'loading'){
-          kendali = `<select id="f-${f.k}" disabled><option>Memuat daftar perusahaan...</option></select>`;
-        } else if (statusPerusahaan === 'error'){
-          kendali = `<div class="dinamis-wrap">
-            <select id="f-${f.k}" disabled><option>Gagal memuat daftar perusahaan</option></select>
-            <button type="button" class="retry-link" id="retryPerusahaan">Coba lagi</button>
-          </div>`;
-        } else {
-          kendali = `<select id="f-${f.k}">${['',...DAFTAR_PERUSAHAAN].map(o=>`<option value="${o}"${isi===o?' selected':''}>${o||'Pilih Perusahaan'}</option>`).join('')}</select>`;
-        }
+      if (f.kode){
+        const cocok = S.kodeValid && S.kodeValid === isi;
+        kendali = `<input id="f-${f.k}" type="text" class="kode-input" value="${isi}" placeholder="${f.ph}"
+          autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" aria-describedby="kodeInfo">
+          <p class="kode-info" id="kodeInfo"${cocok ? '' : ' hidden'}>${cocok ? `Perusahaan: <strong>${S.diri.company}</strong>` : ''}</p>`;
       } else if (f.t === 'select'){
         kendali = `<select id="f-${f.k}">${['',...f.opsi].map(o=>`<option value="${o}"${isi===o?' selected':''}>${o||'Pilih salah satu'}</option>`).join('')}</select>`;
       } else {
@@ -1022,7 +1008,9 @@ async function kirimData(){
     body: JSON.stringify(payload)
   });
   if (!res.ok) throw new Error('Gagal mengirim data.');
-  return res.json().catch(() => ({}));
+  const data = await res.json().catch(() => ({}));
+  if (data.status === 'error') throw new Error(data.pesan || 'Data ditolak server.');
+  return data;
 }
 
 /* ============================================================
@@ -1068,7 +1056,6 @@ stage.addEventListener('click', async e => {
     return;
   }
 
-  if (e.target.id === 'retryPerusahaan'){ return muatDaftarPerusahaan(); }
   if (e.target.id === 'retryChecklist'){ return muatChecklist(); }
 
   const go = e.target.closest('[data-go]')?.dataset.go;
@@ -1089,6 +1076,30 @@ stage.addEventListener('click', async e => {
         : salah[0].pesan;
       stage.querySelector('.field.is-missing')?.scrollIntoView({block:'center'});
       return;
+    }
+    /* Kode Perusahaan diperiksa ke server sebelum lanjut */
+    const kode = S.diri.kode.toUpperCase();
+    S.diri.kode = kode;
+    if (S.kodeValid !== kode){
+      if (statusKode === 'memeriksa') return;
+      const tombol = el('#btnGoPetunjuk'), a = el('#alert');
+      statusKode = 'memeriksa'; tombol.disabled = true; tombol.textContent = 'Memeriksa kode...';
+      a.hidden = true;
+      let hasil = null;
+      try { hasil = await cekKode(kode); } catch (err){ console.error(err); }
+      statusKode = 'idle'; tombol.disabled = false; tombol.textContent = 'Lanjut';
+      if (!hasil || hasil.valid !== true){
+        stage.querySelector('.field[data-k="kode"]')?.classList.add('is-missing');
+        a.hidden = false;
+        a.textContent = hasil
+          ? 'Kode Perusahaan tidak dikenali. Periksa kembali kode yang Anda terima dari Incendio.'
+          : 'Kode Perusahaan belum bisa diperiksa karena koneksi bermasalah. Coba klik Lanjut sekali lagi.';
+        stage.querySelector('.field[data-k="kode"]')?.scrollIntoView({block:'center'});
+        el('#f-kode')?.focus();
+        return;
+      }
+      S.kodeValid = kode;
+      S.diri.company = hasil.perusahaan || '';
     }
     S.layar = 'petunjuk'; return render();
   }
@@ -1171,6 +1182,10 @@ stage.addEventListener('input', e => {
     el('#alert').hidden = true;
     return;
   }
+  if (e.target.id === 'f-kode'){
+    /* nama perusahaan yang tampil sudah tidak berlaku kalau kodenya diubah */
+    const info = el('#kodeInfo'); if (info) info.hidden = true;
+  }
   const f = IDENTITAS.flatMap(g=>g.isi).find(x => 'f-'+x.k === e.target.id);
   if (f?.hanyaAngka){
     const bersih = e.target.value.replace(/\D/g,'').slice(0, f.maks);
@@ -1180,7 +1195,6 @@ stage.addEventListener('input', e => {
 
 
 render();
-muatDaftarPerusahaan();
 muatChecklist();
 </script>
 </body>
